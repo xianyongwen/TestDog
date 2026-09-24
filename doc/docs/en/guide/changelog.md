@@ -2,6 +2,23 @@
 
 What's new in each TestDog release. Installers are available on the [Download page](/en/download); the latest release notes are also published on [GitHub Releases](https://github.com/xianyongwen/TestDog/releases).
 
+## v0.1.7 (2026-09-24): Fix backend startup failure caused by reserved ports on Windows
+
+This release fixes a startup failure on some Windows machines: when the default backend port falls inside a TCP port range reserved by the system, the desktop app now probes for an available port automatically and starts the backend on it; a backend startup failure also shows a clear message with the log location for troubleshooting.
+
+### Backend startup failure from Windows reserved ports
+
+- On Windows, Hyper-V / WSL2 / Docker reserve random TCP port ranges. If the default backend port 4123 lands inside a reserved range, the backend cannot listen and fails to start; previously the UI only showed a generic "Failed to fetch".
+- On desktop startup the app now probes for an available port starting from 4123 (up to 100 ports ahead) and starts the backend on the first bindable one; when 4123 is available, behavior is unchanged.
+- The frontend fetches the actual backend port before the first render; HTTP requests and the WebSocket connection both use the actual port, so the port change is invisible in use.
+- If the backend fails to start, a dialog now explains the failure and points to the log file location, making it easy to send the log to the team for troubleshooting.
+
+### Upgrade notes
+
+- **v0.1.3 and later can upgrade to v0.1.7 directly via in-app "Software Update"; v0.1.2 and earlier must manually install v0.1.3 (which includes the updater) first, then update in-app.**
+- Upgrades keep the existing app data directory — projects, scripts, and settings; new settings are auto-added at startup, no manual database changes needed.
+- Port probing only affects the desktop build; the browser build, existing scripts, generation records, and replay are unaffected and stay compatible.
+
 ## v0.1.6 (2026-09-18): Native save dialog and bilingual generation logs
 
 This release focuses on everyday usability: exporting a file on desktop now opens the system's native "save as" dialog so you choose where it goes, and tool names and status text in the generation log are rendered in the interface language, so the log reads in your own language in both Chinese and English.
