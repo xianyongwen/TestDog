@@ -1,5 +1,5 @@
 use std::fs;
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 // Windows 下 spawn 控制台程序（node.exe）默认会弹黑窗，需 CREATE_NO_WINDOW 抑制。
 #[cfg(windows)]
@@ -17,6 +17,9 @@ struct ServerProcess {
 }
 
 struct ServerChild(Mutex<ServerProcess>);
+
+/// 后端实际监听端口（setup 时探测确定；4123 被换时前端经 backend_port 命令获取）。
+struct BackendPort(u16);
 
 fn stop_backend(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<ServerChild>() {
@@ -61,7 +64,8 @@ async fn recover_app_update(app: tauri::AppHandle) -> Result<(), String> {
             process.child = Some(process.command.spawn().map_err(|e| e.to_string())?);
         }
     }
-    if wait_for_backend(Duration::from_secs(20)) {
+    let port = app.state::<BackendPort>().0;
+    if wait_for_backend(port, Duration::from_secs(20)) {
         Ok(())
     } else {
         Err("Backend did not recover within 20 seconds".into())
@@ -108,6 +112,27 @@ async fn save_download(
 }
 
 const BACKEND_PORT: u16 = 4123;
+/// 从 4123 起连续探测的最大端口数。Windows 上 Hyper-V/WSL2/Docker 会保留随机
+/// TCP 端口段，落在段内的端口 listen 直接 EACCES（与端口被占用不同，bind 即失败），
+/// 必须启动前主动探测并顺延换端口。
+const PORT_PROBE_RANGE: u16 = 100;
+
+/// 供前端获取后端实际端口（4123 可用时恒为 4123，保持不变更）。
+#[tauri::command]
+fn backend_port(port: tauri::State<BackendPort>) -> u16 {
+    port.0
+}
+
+/// 探测第一个可绑定的 127.0.0.1 端口；探测失败（如整段被保留）回落默认端口，
+/// 由后端 listen 报错并走启动失败提示。
+fn pick_backend_port() -> u16 {
+    for port in BACKEND_PORT..BACKEND_PORT + PORT_PROBE_RANGE {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    BACKEND_PORT
+}
 
 /// 只打开固定的帮助地址，不接受前端传入的 URL 或命令。
 #[tauri::command]
@@ -137,8 +162,8 @@ async fn open_help_docs() -> Result<(), String> {
 }
 
 /// 轮询后端端口直到可连接（或超时）。
-fn wait_for_backend(timeout: Duration) -> bool {
-    let addr = format!("127.0.0.1:{}", BACKEND_PORT);
+fn wait_for_backend(port: u16, timeout: Duration) -> bool {
+    let addr = format!("127.0.0.1:{}", port);
     let start = Instant::now();
     while start.elapsed() < timeout {
         if TcpStream::connect(&addr).is_ok() {
@@ -166,7 +191,8 @@ pub fn run() {
             updater_enabled,
             prepare_app_update,
             recover_app_update,
-            restart_app
+            restart_app,
+            backend_port
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]
@@ -230,7 +256,6 @@ pub fn run() {
                 .current_dir(&server_cwd)
                 .env("NODE_ENV", "production")
                 .env("BROWSER_MODE", "system")
-                .env("PORT", BACKEND_PORT.to_string())
                 .env("DATABASE_URL", format!("file:{}", db_path.display()))
                 .env("CONFIG_PATH", &config_path)
                 .stdout(Stdio::from(log_file))
@@ -238,18 +263,30 @@ pub fn run() {
             // CREATE_NO_WINDOW (0x08000000)：不在前台弹出 node 命令行控制台窗口。
             #[cfg(windows)]
             cmd.creation_flags(0x08000000);
+            let backend_port = pick_backend_port();
+            cmd.env("PORT", backend_port.to_string());
             let child = cmd.spawn()?;
 
+            app.manage(BackendPort(backend_port));
             app.manage(ServerChild(Mutex::new(ServerProcess {
                 child: Some(child),
                 command: cmd,
             })));
 
             // 阻塞到后端端口就绪再继续；窗口随后创建，避免首屏 fetch 失败
-            if !wait_for_backend(Duration::from_secs(20)) {
+            if !wait_for_backend(backend_port, Duration::from_secs(20)) {
                 log::error!("后端未在 20s 内就绪，请查看日志：{}", log_path.display());
+                // 静默放行只会让用户在界面里看到一句 "Failed to fetch"；直接给出可读原因与日志位置。
+                app.handle()
+                    .dialog()
+                    .message(format!(
+                        "后端服务未能启动，项目列表暂时无法加载。\n\n请将该日志文件内容反馈给开发团队：\n{}",
+                        log_path.display()
+                    ))
+                    .title("TestDog 启动失败")
+                    .blocking_show();
             } else {
-                log::info!("后端已就绪 :{}", BACKEND_PORT);
+                log::info!("后端已就绪 :{}", backend_port);
             }
 
             Ok(())

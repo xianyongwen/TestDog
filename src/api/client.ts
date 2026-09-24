@@ -1,11 +1,16 @@
-// 前端 HTTP 客户端。开发期经 Vite 代理同源访问后端；生产期直连 127.0.0.1:4123。
-export const apiBase = import.meta.env.DEV ? '' : 'http://127.0.0.1:4123';
-const base = apiBase;
+// 前端 HTTP 客户端。开发期经 Vite 代理同源访问后端；生产期直连本机后端。
+// 端口默认 4123。Windows 上 Hyper-V/WSL2 保留端口段会让 listen 直接 EACCES，
+// 桌面端启动时 Rust 探测可用端口，main.tsx 在首屏渲染前经 setApiBase 写回；
+// 此处读取须用 apiBase 变量本身（ESM live binding），不要快照成模块级常量。
+export let apiBase = import.meta.env.DEV ? '' : 'http://127.0.0.1:4123';
+export function setApiBase(base: string) {
+  apiBase = base;
+}
 
 async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase();
   const maxAttempts = method === 'GET' ? 3 : 1; // 仅 GET 重试，避免 POST 重复
-  const url = `${base}${path}`;
+  const url = `${apiBase}${path}`;
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
   // 无 body 不带 json content-type，避免 Fastify 拒绝空 JSON 体；FormData 由浏览器自动带 multipart boundary，不能覆写
   if (init?.body && !(init.body instanceof FormData) && !headers['Content-Type']) headers['Content-Type'] = 'application/json';

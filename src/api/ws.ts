@@ -1,5 +1,6 @@
 // WebSocket 事件总线：接收后端推送的生成/运行/录制/智能体进度，支持取消。
-const base = import.meta.env.DEV ? `ws://${location.host}/ws` : 'ws://127.0.0.1:4123/ws';
+// base 在 connect 时按当前 apiBase 现算（启动后端口可能不是 4123，见 client.ts）。
+import { apiBase } from './client';
 
 type Handler = (msg: any) => void;
 
@@ -11,6 +12,9 @@ class WSHub {
   private connect() {
     if (this.ws || this.connecting) return;
     this.connecting = true;
+    const base = import.meta.env.DEV
+      ? `ws://${location.host}/ws`
+      : `${apiBase.replace(/^http/, 'ws')}/ws`;
     this.ws = new WebSocket(base);
     this.ws.onopen = () => {
       this.connecting = false;
